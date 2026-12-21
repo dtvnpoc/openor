@@ -1,0 +1,23 @@
+{
+  "name": "openor",
+  "version": "0.1.0",
+  "description": "OmniRoute model discovery and resolved-route display for OpenCode V2",
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js",
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "files": ["src", "dist", "gui", "README.md", "LICENSE"],
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "compile": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit && tsc -p gui/tsconfig.json --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "check": "npm run compile && npm run typecheck && npm test"
+  },
+  "dependencies": { "@opencode/plugin": "2.6.6" },
+  "devDependencies": { "@types/node": "^22.0.0", "tsx": "^4.19.0", "typescript": "^5.9.3" },
+  "repository": { "type": "git", "url": "git+https://github.com/thedtvn/openor.git" },
+  "keywords": ["opencode", "opencode-plugin", "omniroute"],
+  "license": "MIT"
+}

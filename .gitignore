@@ -1,0 +1,8 @@
+node_modules/
+*.tgz
+*.log
+.env
+.env.*
+.npmrc
+.slim/
+# dist is committed to support Git-based plugin installation.

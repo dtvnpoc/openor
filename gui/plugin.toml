@@ -1,0 +1,7 @@
+id = "omniroute"
+name = "OpenOR"
+version = "0.1.0"
+contract = "1.22"
+entry = "init.tsx"
+description = "Resolved OmniRoute models in assistant message footers"
+capabilities = ["server-rpc"]
