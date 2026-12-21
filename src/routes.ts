@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
 import { PROVIDER_ID } from "./config.ts"
+import { RouteHistory, type Route } from "./route-history.ts"
 
 // Observe the gateway's resolved route, without modifying the selected combo or response.
 const routesRPC = {
@@ -16,7 +17,6 @@ type SessionRequestKind = "primary" | "compaction" | "title" | "generate";
 
 type Scope = { sessionID: string; model: { providerID: string; id: string }; agent: string; kind: SessionRequestKind };
 type Observation = { session: string; provider: string; model: string; agent: string; at: number; phase: 'request' | 'response'; resolved?: string; resolvedProvider?: string; consumed?: boolean; live: boolean; failed?: boolean };
-type Route = { model: string; provider?: string };
 const MODEL = /^[\w.-]+(?:\/[\w.-]+)?$/;
 const PROVIDER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
  /** Bounded display identifier; rejects anything that could carry a URL, path, whitespace or credential-like punctuation. */
@@ -195,8 +195,7 @@ const routeKey = (session: string, message: string) => JSON.stringify([session, 
 export async function setupRoutes(ctx: Plugin.Context) {
   const routed = new RoutedModels();
   const steps = new Map<string, Step>();
-  // Keep every step ID (including unresolved/non-OmniRoute steps) in transcript order.
-  const messages = new Map<string, { sessionID: string; execution?: string; route?: Route }>();
+  const history = new RouteHistory(ctx.storage, ctx.location);
   const executions = new Map<string, string>();
   const completed = new Map<string, Route | undefined>();
   const controller = new AbortController();
@@ -223,7 +222,8 @@ export async function setupRoutes(ctx: Plugin.Context) {
     resolvers.delete(resolve);
     if (!resolvers.size && registry.get(locationKey) === resolvers) registry.delete(locationKey);
     for (const registration of registrations) await registration.dispose().catch(() => {});
-    routed.reset(); steps.clear(); messages.clear(); executions.clear(); completed.clear();
+    await history.flush();
+    routed.reset(); steps.clear(); executions.clear(); completed.clear();
   };
   try {
     registrations.push(await ctx.session.hook('http.request', event => {
@@ -236,21 +236,7 @@ export async function setupRoutes(ctx: Plugin.Context) {
       message: async input => {
         const { sessionId, messageId, steps = 1 } = input as { sessionId?: unknown; messageId?: unknown; steps?: number };
         if (typeof sessionId !== 'string' || typeof messageId !== 'string' || !/^[\w.-]{1,200}$/.test(sessionId) || !/^[\w.-]{1,200}$/.test(messageId) || !Number.isInteger(steps) || steps < 1 || steps > 4096) return { models: [] };
-        const anchor = routeKey(sessionId, messageId);
-        const first = messages.get(anchor);
-        if (!first) return { models: [] };
-        const models = new Map<string, Route>();
-        let started = false;
-        let remaining = steps;
-        for (const [key, message] of messages) {
-          if (key === anchor) started = true;
-          if (!started || message.sessionID !== sessionId) continue;
-          if (message.execution !== first.execution || (!first.execution && key !== anchor)) break;
-          const route = message.route;
-          if (route) models.set(JSON.stringify([route.model, route.provider ?? null]), route);
-          if (--remaining === 0) break;
-        }
-        return { models: [...models.values()] };
+        return { models: await history.lookup(sessionId, messageId, steps) };
       },
     }));
     resolvers.add(resolve);
@@ -260,15 +246,22 @@ export async function setupRoutes(ctx: Plugin.Context) {
     return () => {};
   }
    void (async () => {
-    for await (const event of ctx.event.subscribe({ types: ['session.execution.started', 'session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted', 'session.step.started', 'session.step.ended', 'session.step.failed'], signal: controller.signal })) {
+    for await (const event of ctx.event.subscribe({ types: ['session.execution.started', 'session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted', 'session.step.started', 'session.step.ended', 'session.step.failed', 'session.deleted'], signal: controller.signal })) {
       if (controller.signal.aborted) break;
       if (event.location?.directory !== ctx.location.directory || event.location?.workspaceID !== ctx.location.workspaceID) continue;
       const sessionID = event.data.sessionID;
+      if (event.type === 'session.deleted') {
+        executions.delete(sessionID);
+        for (const key of steps.keys()) if (JSON.parse(key)[0] === sessionID) steps.delete(key);
+        await history.remove(sessionID);
+        continue;
+      }
       if (event.type === 'session.execution.started') { remember(executions, sessionID, event.id); continue; }
       if (event.type === 'session.execution.succeeded' || event.type === 'session.execution.failed' || event.type === 'session.execution.interrupted') { executions.delete(sessionID); continue; }
       const key = routeKey(sessionID, event.data.assistantMessageID);
       if (event.type === 'session.step.started') {
-        if (!messages.has(key)) remember(messages, key, { sessionID, execution: executions.get(sessionID) });
+        await history.start(sessionID, event.data.assistantMessageID, executions.get(sessionID));
+        if (controller.signal.aborted) break;
         if (event.data.model.providerID === PROVIDER_ID) remember(steps, key, { model: event.data.model, agent: event.data.agent, started: event.data.started, firstOutput: event.created });
         continue;
       }
@@ -277,8 +270,7 @@ export async function setupRoutes(ctx: Plugin.Context) {
       if (!step || event.type !== 'session.step.ended' || resolvers.size !== 1) continue;
       const route = resolve({ ...step, sessionID: event.data.sessionID, messageID: event.data.assistantMessageID, eventID: event.id, ended: event.created });
       if (!route) continue;
-      const message = messages.get(key);
-      if (message) message.route = route;
+      await history.finish(sessionID, event.data.assistantMessageID, route);
       if (MODEL.test(step.model.id)) console.info(`[omniroute] ${step.model.id} -> ${route.model}${route.provider ? ` (${route.provider})` : ''}`);
     }
   })().catch(() => {

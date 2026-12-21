@@ -9,7 +9,7 @@ Add to `~/.config/opencode/opencode.json` (keep your existing plugins):
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["github:thedtvn/openor#main"]
+  "plugins": ["github:dtvnpoc/openor#main"]
 }
 ```
 
@@ -21,9 +21,9 @@ Use `/connect` (or `opencode auth login`) to select OmniRoute, enter your gatewa
 
 - Automatic model discovery and refresh, including capabilities, token limits, pricing and reasoning-effort variants.
 - Combo aliases remain selectable; resolved upstream models and providers appear in Desktop message footers when reported by the gateway.
-- Optional provider-owned route metadata for [WakaCode](https://github.com/thedtvn/wakacode), without requiring WakaCode to inspect inference traffic.
+- Optional provider-owned route metadata for [WakaCode](https://github.com/dtvnpoc/wakacode), without requiring WakaCode to inspect inference traffic.
 
-Resolved routes are best-effort, in-memory metadata for completed steps. Missing, ambiguous or evicted observations are not guessed; previous server sessions may have no metadata. Image and embedding endpoints are supported by the OpenAI-compatible runtime; unsupported endpoint types may be listed but not runnable.
+Resolved routes are best-effort metadata for completed steps. OpenOR stores route identifiers and step ordering in OpenCode's plugin storage so Desktop footers survive restarts. History is scoped to the session and server location, retaining up to 4,096 steps per session and removing it when a session deletion is observed. No prompts, response text or credentials are stored. Missing or ambiguous observations are not guessed, and steps completed before this release cannot be reconstructed. OpenCode's native history still records the selected combo. Image and embedding endpoints are supported by the OpenAI-compatible runtime; unsupported endpoint types may be listed but not runnable.
 
 ## Develop
 

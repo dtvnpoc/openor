@@ -1,4 +1,5 @@
 import { PROVIDER_ID } from "./config.js";
+import { RouteHistory } from "./route-history.js";
 // Observe the gateway's resolved route, without modifying the selected combo or response.
 const routesRPC = {
     id: "omniroute-routes",
@@ -244,8 +245,7 @@ const routeKey = (session, message) => JSON.stringify([session, message]);
 export async function setupRoutes(ctx) {
     const routed = new RoutedModels();
     const steps = new Map();
-    // Keep every step ID (including unresolved/non-OmniRoute steps) in transcript order.
-    const messages = new Map();
+    const history = new RouteHistory(ctx.storage, ctx.location);
     const executions = new Map();
     const completed = new Map();
     const controller = new AbortController();
@@ -277,9 +277,9 @@ export async function setupRoutes(ctx) {
             registry.delete(locationKey);
         for (const registration of registrations)
             await registration.dispose().catch(() => { });
+        await history.flush();
         routed.reset();
         steps.clear();
-        messages.clear();
         executions.clear();
         completed.clear();
     };
@@ -297,27 +297,7 @@ export async function setupRoutes(ctx) {
                 const { sessionId, messageId, steps = 1 } = input;
                 if (typeof sessionId !== 'string' || typeof messageId !== 'string' || !/^[\w.-]{1,200}$/.test(sessionId) || !/^[\w.-]{1,200}$/.test(messageId) || !Number.isInteger(steps) || steps < 1 || steps > 4096)
                     return { models: [] };
-                const anchor = routeKey(sessionId, messageId);
-                const first = messages.get(anchor);
-                if (!first)
-                    return { models: [] };
-                const models = new Map();
-                let started = false;
-                let remaining = steps;
-                for (const [key, message] of messages) {
-                    if (key === anchor)
-                        started = true;
-                    if (!started || message.sessionID !== sessionId)
-                        continue;
-                    if (message.execution !== first.execution || (!first.execution && key !== anchor))
-                        break;
-                    const route = message.route;
-                    if (route)
-                        models.set(JSON.stringify([route.model, route.provider ?? null]), route);
-                    if (--remaining === 0)
-                        break;
-                }
-                return { models: [...models.values()] };
+                return { models: await history.lookup(sessionId, messageId, steps) };
             },
         }));
         resolvers.add(resolve);
@@ -328,12 +308,20 @@ export async function setupRoutes(ctx) {
         return () => { };
     }
     void (async () => {
-        for await (const event of ctx.event.subscribe({ types: ['session.execution.started', 'session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted', 'session.step.started', 'session.step.ended', 'session.step.failed'], signal: controller.signal })) {
+        for await (const event of ctx.event.subscribe({ types: ['session.execution.started', 'session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted', 'session.step.started', 'session.step.ended', 'session.step.failed', 'session.deleted'], signal: controller.signal })) {
             if (controller.signal.aborted)
                 break;
             if (event.location?.directory !== ctx.location.directory || event.location?.workspaceID !== ctx.location.workspaceID)
                 continue;
             const sessionID = event.data.sessionID;
+            if (event.type === 'session.deleted') {
+                executions.delete(sessionID);
+                for (const key of steps.keys())
+                    if (JSON.parse(key)[0] === sessionID)
+                        steps.delete(key);
+                await history.remove(sessionID);
+                continue;
+            }
             if (event.type === 'session.execution.started') {
                 remember(executions, sessionID, event.id);
                 continue;
@@ -344,8 +332,9 @@ export async function setupRoutes(ctx) {
             }
             const key = routeKey(sessionID, event.data.assistantMessageID);
             if (event.type === 'session.step.started') {
-                if (!messages.has(key))
-                    remember(messages, key, { sessionID, execution: executions.get(sessionID) });
+                await history.start(sessionID, event.data.assistantMessageID, executions.get(sessionID));
+                if (controller.signal.aborted)
+                    break;
                 if (event.data.model.providerID === PROVIDER_ID)
                     remember(steps, key, { model: event.data.model, agent: event.data.agent, started: event.data.started, firstOutput: event.created });
                 continue;
@@ -357,9 +346,7 @@ export async function setupRoutes(ctx) {
             const route = resolve({ ...step, sessionID: event.data.sessionID, messageID: event.data.assistantMessageID, eventID: event.id, ended: event.created });
             if (!route)
                 continue;
-            const message = messages.get(key);
-            if (message)
-                message.route = route;
+            await history.finish(sessionID, event.data.assistantMessageID, route);
             if (MODEL.test(step.model.id))
                 console.info(`[omniroute] ${step.model.id} -> ${route.model}${route.provider ? ` (${route.provider})` : ''}`);
         }
